@@ -34,7 +34,7 @@ const loadError = ref("");
 const replacing = ref(false);
 const retryLoad = () => window.location.reload();
 const settingsOpen = ref(false);
-const version = ref("0.1.0");
+const version = ref("0.1.1");
 const shortcutStatus = ref(isTauriRuntime ? "正在检查快捷键…" : "仅桌面版可用");
 const quickAdd = ref<InstanceType<typeof QuickAdd>>();
 const confirm = ref<{ type: "delete-list" | "clear" | "import" | "reset"; id?: string; data?: AppData }>();

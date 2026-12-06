@@ -1,6 +1,6 @@
 [package]
 name = "desklist"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lightweight offline Windows todo list"
 authors = ["DeskList contributors"]
 edition = "2021"
