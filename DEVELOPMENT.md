@@ -97,7 +97,7 @@ DeskList 不定位为复杂的项目管理平台，不提供团队协作、云�
 - Vite
 - Composition API
 - 原生 CSS
-- Tauri Store 插件
+- 内嵌 SQLite（Rust `rusqlite`）
 - Tauri Global Shortcut 插件
 - Tauri Autostart 插件
 - Tauri Window State 插件
@@ -140,13 +140,7 @@ useTodoStore.ts
 
 ### 3.3 本地存储
 
-第一版使用 Tauri Store 插件进行持久化。
-
-逻辑文件名：
-
-```text
-desklist.json
-```
+Rust 后端使用 `rusqlite` 持久化到 `desklist.sqlite3`，清单、任务、应用状态和设置分表保存。前端只调用加载、初始化、保存等 Tauri 命令，不直接执行 SQL。
 
 数据应写入 Tauri 应用数据目录，不允许写到项目目录或程序安装目录。
 
@@ -160,28 +154,9 @@ desklist.json
 - 保留最近一次有效备份。
 - 不允许因为单条异常任务导致整个应用无法启动。
 
-### 3.4 不使用 SQLite 的原因
+### 3.4 旧版数据迁移
 
-第一版的数据关系简单，主要是 List 与 Task 两层结构。
-
-本项目预计只有：
-
-- 少量 List
-- 数百至数千条 Task
-- 简单本地查询
-- 无并发写入
-- 无复杂统计
-
-因此无需引入 SQLite。
-
-以下情况出现后再评估 SQLite：
-
-- 任务数量达到数万条。
-- 增加复杂标签和组合筛选。
-- 增加全文搜索。
-- 增加历史操作日志。
-- 增加数据统计。
-- 增加多设备同步。
+仅在主、备 SQLite 数据库均不存在时读取旧版 Store 的 `desklist.json` 与 `desklist.backup.json`。从 `appData` 取出快照，沿用导入校验和规范化逻辑，再初始化 SQLite；保留原 JSON。双窗口同时启动时以先完成的初始化结果为准。
 
 ---
 
@@ -588,8 +563,8 @@ crypto.randomUUID()
 逻辑名称：
 
 ```text
-desklist.json
-desklist.backup.json
+desklist.sqlite3
+desklist.backup.sqlite3
 ```
 
 ### 7.3 启动恢复策略
@@ -601,8 +576,8 @@ desklist.backup.json
 3. 如果主要数据有效，正常启动。
 4. 如果主要数据无效，尝试加载备份。
 5. 如果备份有效，恢复备份并提示用户。
-6. 如果两者均不可用，加载默认数据。
-7. 不允许应用白屏或无限加载。
+6. 如果两者都不存在，执行旧版 JSON 迁移；全新安装才创建默认数据。
+7. 无法安全恢复、版本过高或读取失败时，显示错误并允许重试，不写入默认数据。
 
 ### 7.4 导入与导出
 
@@ -806,7 +781,6 @@ desklist/
 
 使用官方插件：
 
-- Store
 - Global Shortcut
 - Autostart
 - Window State
@@ -821,7 +795,6 @@ Tauri capabilities 遵循最小权限原则。
 
 只开放：
 
-- 当前应用需要的 Store 权限
 - 必要文件读写权限
 - 对话框权限
 - 全局快捷键权限
@@ -1013,7 +986,7 @@ npm run tauri build
 
 完成：
 
-- Tauri Store
+- SQLite 数据库
 - 数据加载
 - 自动保存
 - 默认数据
@@ -1142,7 +1115,7 @@ MVP 稳定后，可以逐项评估：
 
 - 已完成：数据模型、默认数据、严格规范化、重复 ID 修复和未来版本拒绝策略。
 - 已完成：List/Task 增删改查、完成状态、手动排序、完成项过滤和清理。
-- 已完成：Tauri Store 主数据/最近备份、启动恢复、立即保存和 300ms 防抖保存。
+- 已完成：SQLite 主数据库/最近备份、旧版 Store 迁移、启动恢复、立即保存和 300ms 防抖保存。
 - 已完成：双栏主界面、设置页、确认对话框、Toast、空状态和键盘焦点样式。
 - 已完成：JSON 导入导出、导入/重置前备份。
 - 已完成：始终置顶、窗口状态恢复、托盘菜单、关闭到托盘、真正退出、全局快捷键、开机启动和单实例代码。
@@ -1197,7 +1170,7 @@ MVP 稳定后，可以逐项评估：
 
 ### 19.3 数据同步
 
-两个 WebView 各自维护 Vue 响应式状态，但数据源仍是同一份 Tauri Store：
+两个 WebView 各自维护 Vue 响应式状态，但共用 Rust 后端管理的同一份 SQLite 数据库：
 
 1. 任一窗口完成业务操作。
 2. 生成去除 Vue Proxy 的可序列化 `AppData` 快照。
@@ -1207,8 +1180,9 @@ MVP 稳定后，可以逐项评估：
 
 ### 19.4 权限边界
 
-- `main` capability 保留 Store、Dialog、FS、Global Shortcut、Autostart 和窗口控制权限。
-- `floating` capability 只允许 Store、窗口显示/隐藏/聚焦/拖动、置顶和 Window State。
+- 两个窗口通过限定操作的 Tauri 命令读写 SQLite，不能传入 SQL 或数据库文件路径。
+- `main` capability 保留 Dialog、FS、Global Shortcut、Autostart 和窗口控制权限。
+- `floating` capability 只允许必要的窗口显示/隐藏/聚焦/拖动、置顶和 Window State。
 - 悬浮窗不获得文件导入导出、开机启动修改或快捷键注册权限。
 
 ### 19.5 开发环境

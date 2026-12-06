@@ -1,80 +1,42 @@
-import { load, type Store } from "@tauri-apps/plugin-store";
+import { invoke } from "@tauri-apps/api/core";
 import type { AppData } from "../types/todo";
-import { createDefaultData, normalizeAppData } from "../utils/validation";
+import { createDefaultData, DATA_VERSION, normalizeAppData } from "../utils/validation";
 
-const DATA_KEY = "appData";
-let mainStore: Store | null = null;
-let backupStore: Store | null = null;
+interface LoadResult { data: AppData; recovered: boolean }
+interface LegacyStores { found: boolean; primary: unknown; backup: unknown }
 
-async function openStore(path: string, createNew = false) {
-  return load(path, { autoSave: false, defaults: {}, createNew });
+function legacyData(value: unknown): AppData | null {
+  if (value && typeof value === "object" && "version" in value &&
+      typeof value.version === "number" && value.version > DATA_VERSION) {
+    throw new Error("旧数据来自更高版本的 DeskList，请升级应用后重试");
+  }
+  return normalizeAppData(value);
 }
 
-async function openOrRecreateStore(path: string): Promise<Store> {
-  try {
-    return await openStore(path);
-  } catch (error) {
-    console.error(`存储文件 ${path} 无法打开，将重新创建`, error);
-    return openStore(path, true);
+export async function loadData(): Promise<LoadResult> {
+  const existing = await invoke<LoadResult | null>("db_load");
+  if (existing) return existing;
+
+  // Only consult the old Store files if neither SQLite database exists.
+  const legacy = await invoke<LegacyStores>("read_legacy_stores");
+  const primary = legacyData(legacy.primary);
+  const backup = legacyData(legacy.backup);
+  if (legacy.found && !primary && !backup) {
+    throw new Error("旧数据及备份均无法迁移。请检查应用数据目录中的 JSON 文件后重试");
   }
+  // Both windows may reach initialization; the backend returns the committed winner.
+  const result = await invoke<LoadResult>("db_initialize", {
+    data: primary ?? backup ?? createDefaultData(), backup,
+  });
+  return { data: result.data, recovered: result.recovered || (!primary && !!backup) };
 }
 
-async function stores() {
-  mainStore ??= await openOrRecreateStore("desklist.json");
-  backupStore ??= await openOrRecreateStore("desklist.backup.json");
-  return { main: mainStore, backup: backupStore };
-}
-
-export async function loadData(): Promise<{ data: AppData; recovered: boolean }> {
-  let primary: AppData | null = null;
-  try {
-    mainStore = await openStore("desklist.json");
-    primary = normalizeAppData(await mainStore.get<unknown>(DATA_KEY));
-  } catch (error) {
-    console.error("主数据文件无法加载", error);
-    mainStore = null;
-  }
-  if (primary) {
-    backupStore ??= await openStore("desklist.backup.json").catch(async () => openStore("desklist.backup.json", true));
-    return { data: primary, recovered: false };
-  }
-
-  let fallback: AppData | null = null;
-  try {
-    backupStore = await openStore("desklist.backup.json");
-    fallback = normalizeAppData(await backupStore.get<unknown>(DATA_KEY));
-  } catch (error) {
-    console.error("备份数据文件无法加载", error);
-    backupStore = null;
-  }
-  mainStore ??= await openStore("desklist.json", true);
-  if (fallback) {
-    await mainStore.set(DATA_KEY, fallback);
-    await mainStore.save();
-    return { data: fallback, recovered: true };
-  }
-  const data = createDefaultData();
-  backupStore ??= await openStore("desklist.backup.json", true);
-  await mainStore.set(DATA_KEY, data);
-  await mainStore.save();
-  return { data, recovered: false };
-}
-
-export async function saveData(data: AppData): Promise<void> {
+function checked(data: AppData): AppData {
   const normalized = normalizeAppData(data);
   if (!normalized) throw new Error("拒绝保存无效数据");
-  const { main, backup } = await stores();
-  const previous = normalizeAppData(await main.get<unknown>(DATA_KEY));
-  if (previous) {
-    await backup.set(DATA_KEY, previous);
-    await backup.save();
-  }
-  await main.set(DATA_KEY, normalized);
-  await main.save();
+  return normalized;
 }
 
-export async function saveBackup(data: AppData): Promise<void> {
-  const { backup } = await stores();
-  await backup.set(DATA_KEY, data);
-  await backup.save();
+export async function saveData(data: AppData, backup?: AppData): Promise<void> {
+  await invoke("db_save", { data: checked(data), backup: backup ? checked(backup) : null });
 }

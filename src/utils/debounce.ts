@@ -1,7 +1,14 @@
 export function debounce(callback: () => void, delay: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  return () => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(callback, delay);
-  };
+  function cancel() { clearTimeout(timer); timer = undefined; }
+  function schedule() {
+    cancel();
+    timer = setTimeout(() => { timer = undefined; callback(); }, delay);
+  }
+  function flush() {
+    if (timer === undefined) return;
+    cancel();
+    callback();
+  }
+  return { schedule, cancel, flush };
 }

@@ -54,7 +54,7 @@ DeskList 是一个轻量化、离线运行、常驻 Windows 桌面的 To-do List
 - Vite
 - Vue Composition API
 - 原生 CSS
-- Tauri Store 官方插件
+- 内嵌 SQLite（Rust `rusqlite`）
 - Tauri Global Shortcut 官方插件
 - Tauri Autostart 官方插件
 - Tauri Window State 官方插件
@@ -78,7 +78,6 @@ DeskList 是一个轻量化、离线运行、常驻 Windows 桌面的 To-do List
 - 动画库
 - Node.js 后端
 - 本地 HTTP 服务
-- SQLite
 - 远程数据库
 - Docker
 - 云端 API
@@ -392,13 +391,7 @@ Ctrl + Alt + Space
 
 ## 七、数据持久化
 
-使用 Tauri Store 官方插件。
-
-逻辑文件名：
-
-```text
-desklist.json
-```
+使用 Rust 后端与内嵌 SQLite。主数据库为 `desklist.sqlite3`；首次升级时自动迁移 Tauri Store 旧数据，保留旧文件不变。
 
 要求：
 
@@ -413,7 +406,7 @@ desklist.json
 实现一个最近备份：
 
 ```text
-desklist.backup.json
+desklist.backup.sqlite3
 ```
 
 写入主要数据前，将最近一次有效数据保存为备份。
@@ -424,7 +417,7 @@ desklist.backup.json
 2. 校验数据。
 3. 主要数据损坏时加载备份。
 4. 备份有效时恢复并提示用户。
-5. 两者都无效时加载默认数据。
+5. 全新安装才写入默认数据；已有数据无法安全迁移或恢复时提示错误。
 6. 任何情况下都不能白屏。
 
 请实现健壮的数据校验和规范化函数，至少处理：
@@ -563,7 +556,7 @@ desklist-backup-2026-07-15.json
 
 只允许本应用所需的：
 
-- Store
+- 本地 SQLite 数据命令（不向前端开放 SQL 或任意数据库路径）
 - Dialog
 - 文件导入导出
 - Global Shortcut

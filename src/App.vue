@@ -16,7 +16,7 @@ import { useToast } from "./composables/useToast";
 import { useWindowControls } from "./composables/useWindowControls";
 import { getAutostartEnabled, setAutostartEnabled } from "./services/autostartService";
 import { exportData, pickImportData } from "./services/importExportService";
-import { loadData, saveBackup, saveData } from "./services/storageService";
+import { loadData, saveData } from "./services/storageService";
 import { registerWindowShortcut } from "./services/shortcutService";
 import type { AppData, AppSettings, SaveMode } from "./types/todo";
 import { debounce } from "./utils/debounce";
@@ -30,11 +30,14 @@ const windowLabel = currentWindow?.label ?? (previewFloating ? "floating-preview
 const isFloatingWindow = currentWindow?.label === "floating" || previewFloating;
 document.documentElement.classList.toggle("floating-root", isFloatingWindow);
 const ready = ref(false);
+const loadError = ref("");
+const replacing = ref(false);
+const retryLoad = () => window.location.reload();
 const settingsOpen = ref(false);
 const version = ref("0.1.0");
-const shortcutStatus = ref("正在检查快捷键…");
+const shortcutStatus = ref(isTauriRuntime ? "正在检查快捷键…" : "仅桌面版可用");
 const quickAdd = ref<InstanceType<typeof QuickAdd>>();
-const confirm = ref<{ type: "delete-list" | "clear" | "import" | "reset"; id?: string; data?: unknown }>();
+const confirm = ref<{ type: "delete-list" | "clear" | "import" | "reset"; id?: string; data?: AppData }>();
 const { messages, show } = useToast();
 const { setAlwaysOnTop, hideWindow, setFloatingWindowVisible, showMainWindow } = useWindowControls();
 
@@ -60,30 +63,37 @@ function trackCleanup(cleanup: Cleanup) {
 }
 
 let saveRunning = Promise.resolve();
-function persist() {
-  if (!todo.value) return;
-  const snapshot = todo.value.snapshot();
-  saveRunning = saveRunning.then(async () => {
-    await saveData(snapshot);
-    await emitEvent("app-data-changed", { source: windowLabel, data: snapshot } satisfies SyncPayload);
-  }).catch((error: unknown) => {
+function persist(snapshot: AppData, backup?: AppData) {
+  const write = saveRunning.then(async () => {
+    if (!isTauriRuntime) return; // Browser preview is memory-only.
+    await saveData(snapshot, backup);
+    await emitEvent("app-data-changed", { source: windowLabel, data: snapshot } satisfies SyncPayload)
+      .catch((error: unknown) => { console.error("跨窗口同步失败", error); show("已保存，但窗口同步失败", "error"); });
+  });
+  saveRunning = write.catch((error: unknown) => {
     console.error("保存 DeskList 数据失败", error); show("保存失败，请稍后重试", "error");
   });
+  return write;
 }
-const debouncedPersist = debounce(persist, 300);
-function changed(mode: SaveMode) { mode === "immediate" ? persist() : debouncedPersist(); }
+const saveCurrent = () => { if (todo.value) void persist(todo.value.snapshot()); };
+const debouncedPersist = debounce(saveCurrent, 300);
+function changed(mode: SaveMode) {
+  if (mode === "debounced") debouncedPersist.schedule();
+  else { debouncedPersist.cancel(); saveCurrent(); }
+}
 
 onMounted(async () => {
   try {
-    const result = await loadData();
+    const result = isTauriRuntime ? await loadData() : { data: createDefaultData(), recovered: false };
     todo.value = createTodoStore(result.data, changed);
-    if (result.recovered) show("主数据损坏，已从最近备份恢复", "info");
+    if (result.recovered) show("已从最近备份恢复数据", "info");
   } catch (error) {
     console.error("加载 DeskList 数据失败", error);
-    todo.value = createTodoStore(createDefaultData(), changed);
-    show("数据加载失败，已使用临时默认数据", "error");
+    loadError.value = error instanceof Error ? error.message : String(error);
+    return; // Never save a default snapshot over a database we couldn't load.
   }
   ready.value = true;
+  if (!isTauriRuntime) return;
   try {
     trackCleanup(await listen<SyncPayload>("app-data-changed", ({ payload }) => {
       if (payload.source !== windowLabel) todo.value?.replaceData(payload.data, false);
@@ -150,19 +160,31 @@ async function runConfirm() {
   if (!todo.value || !action) return;
   if (action.type === "delete-list" && action.id) todo.value.deleteList(action.id);
   if (action.type === "clear") { const count = todo.value.clearCompleted(); show(`已清除 ${count} 项已完成任务`, "success"); }
-  if (action.type === "import" && action.data) {
-    await saveBackup(todo.value.snapshot()); todo.value.replaceData(action.data); show("数据导入成功", "success");
-  }
-  if (action.type === "reset") {
-    await saveBackup(todo.value.snapshot()); todo.value.reset(); settingsOpen.value = false; show("应用数据已重置", "success");
+  if (action.type === "import" || action.type === "reset") {
+    const data = action.type === "reset" ? createDefaultData() : action.data;
+    if (!data) return;
+    replacing.value = true;
+    debouncedPersist.flush();
+    try {
+      await persist(data, todo.value.snapshot());
+      todo.value.replaceData(data, false);
+      if (action.type === "reset") settingsOpen.value = false;
+      show(action.type === "reset" ? "应用数据已重置" : "数据导入成功", "success");
+    } catch {
+      // persist already displayed the error; keep the current data editable.
+    } finally { replacing.value = false; }
   }
 }
 </script>
 
 <template>
   <FloatingWindow v-if="ready && todo && isFloatingWindow" :lists="todo.state.lists" :active-id="todo.state.activeListId" :tasks="todo.visibleTasks.value" :pending-count="pendingCount" @select="todo.setActiveList" @add="todo.addTask" @toggle="todo.toggleTask" @edit="todo.editTask" @delete="todo.deleteTask" @hide="updateSetting('floatingWindowEnabled', false)" @open-main="showMainWindow" />
+  <div v-else-if="loadError" class="empty-state" role="alert">
+    <strong>无法加载本地数据</strong><p>{{ loadError }}</p>
+    <button class="button secondary" @click="retryLoad">重试</button>
+  </div>
   <div v-else-if="!ready || !todo" class="loading">正在整理你的清单…</div>
-  <div v-else class="app-shell">
+  <div v-else class="app-shell" :inert="replacing">
     <ListSidebar v-if="!settingsOpen" :lists="todo.state.lists" :active-id="todo.state.activeListId" @select="todo.setActiveList" @add="todo.addList" @rename="requestRename" @delete="id => confirm = { type: 'delete-list', id }" @move="todo.moveList" />
     <main class="main-panel" :class="{ wide: settingsOpen }">
       <AppHeader :title="activeTitle" :settings-open="settingsOpen" :always-on-top="todo.state.settings.alwaysOnTop" :floating-open="todo.state.settings.floatingWindowEnabled" @settings="settingsOpen = !settingsOpen" @toggle-top="toggleTop" @toggle-floating="toggleFloating" />
@@ -173,7 +195,7 @@ async function runConfirm() {
         <QuickAdd ref="quickAdd" @add="todo.addTask" />
       </template>
     </main>
-    <ToastContainer :messages="messages" />
     <ConfirmDialog :open="Boolean(confirm)" :title="confirm?.type === 'reset' ? '重置所有数据？' : confirm?.type === 'import' ? '导入并替换当前数据？' : confirm?.type === 'clear' ? '清除已完成任务？' : '删除这个清单？'" :message="confirm?.type === 'reset' ? '当前数据会先保存为最近备份，然后恢复默认清单。' : confirm?.type === 'import' ? '当前数据会先备份，随后由导入文件替换。' : '此操作无法撤销。'" :danger="confirm?.type !== 'import'" @confirm="runConfirm" @cancel="confirm = undefined" />
   </div>
+  <ToastContainer :messages="messages" />
 </template>

@@ -13,8 +13,8 @@ DeskList 是一个面向 Windows 10/11 的轻量离线待办应用。它提供�
 - 创建、切换、重命名、删除和排序清单，显示每个清单的未完成数量。
 - 添加、编辑、删除、完成、取消完成和排序任务。
 - 显示/隐藏已完成任务，自动将已完成任务移到底部，批量清除已完成任务。
-- 使用 Tauri Store 自动保存，并在写入前保留最近有效备份。
-- 主数据损坏时尝试从备份恢复；两份数据均无效时安全回到默认“今天”清单。
+- 使用本地 SQLite 自动保存清单、任务及设置，保留上一次保存的数据作为备份。
+- 主数据库丢失或损坏时尝试从备份恢复；首次安装创建“今天”清单。
 - 始终置顶、窗口位置与大小恢复、关闭到托盘、托盘真正退出。
 - `Ctrl + Alt + Space` 全局显示/隐藏窗口，显示后聚焦快速添加输入框。
 - 透明、无边框、始终置顶的桌面悬浮窗，不占任务栏，可拖动和调整大小。
@@ -61,6 +61,7 @@ C:\ProgramData\miniforge3\Scripts\conda.exe run -n minidev bun run tauri dev
 ```powershell
 bun run type-check
 bun run test
+cargo test --manifest-path src-tauri/Cargo.toml
 bun run build
 bun run tauri build
 ```
@@ -69,7 +70,9 @@ bun run tauri build
 
 ## 数据与备份
 
-主数据由 Tauri Store 保存为应用数据目录中的 `desklist.json`，最近有效备份保存为 `desklist.backup.json`。添加、删除、完成等离散操作立即保存；文本编辑与排序约 300ms 防抖保存。保存失败只显示错误提示，不会让界面崩溃。
+Windows 下，主数据库位于 `%APPDATA%\com.fiveqm.desklist\desklist.sqlite3`，最近一次保存前的备份为同目录下的 `desklist.backup.sqlite3`。SQLite 随应用内嵌，无需安装数据库服务。添加、删除、完成等操作立即保存；文本编辑与排序约 300ms 防抖保存。
+
+**从 JSON 版升级无需手工导入。** 如果还没有 SQLite 数据库，启动时会读取同目录下旧版 `desklist.json` 和 `desklist.backup.json`，优先迁移主文件，主文件无效时使用有效备份。旧文件不会被删除或改写；迁移成功后只读写 SQLite。如果无法安全读取或恢复已有数据，应用会提示错误，不会用默认清单覆盖它。
 
 设置页可导出缩进为两个空格的完整 `AppData` JSON。导入时先解析并规范化所有字段，再要求确认；用户取消或校验失败不会修改当前数据。重置需要确认，并会先备份当前数据。
 
@@ -85,7 +88,9 @@ src/
   utils/            校验、排序和防抖工具
 src-tauri/
   capabilities/     主窗口与悬浮窗分离的 Tauri 最小权限
-  src/lib.rs         托盘、窗口关闭行为和单实例
+  src/database.rs    SQLite 表结构、读写事务与备份恢复
+  src/legacy.rs      只读访问旧版 JSON 文件
+  src/lib.rs         注册数据命令、托盘、窗口关闭行为和单实例
 CODEX_PROMPT.md      产品与工程需求基线
 DEVELOPMENT.md       设计与实施记录
 ```
@@ -94,7 +99,7 @@ DEVELOPMENT.md       设计与实施记录
 
 - `vue`：响应式界面。
 - `@tauri-apps/api`：窗口、事件和应用版本 API。
-- `@tauri-apps/plugin-store`：结构化本地数据持久化。
+- Rust `rusqlite`：SQLite 表结构、事务保存及本地备份恢复。
 - `@tauri-apps/plugin-dialog`、`plugin-fs`：用户选择后的 JSON 导入导出。
 - `@tauri-apps/plugin-global-shortcut`：全局显示/隐藏快捷键。
 - `@tauri-apps/plugin-autostart`：Windows 登录启动设置。

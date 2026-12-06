@@ -1,60 +1,68 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import { createDefaultData } from "../utils/validation";
+import { loadData, saveData } from "./storageService";
 
-const files = new Map<string, Map<string, unknown>>();
-const corruptPaths = new Set<string>();
-vi.mock("@tauri-apps/plugin-store", () => ({
-  load: vi.fn(async (path: string, options?: { createNew?: boolean }) => {
-    if (corruptPaths.has(path) && !options?.createNew) throw new Error("invalid JSON");
-    if (options?.createNew) corruptPaths.delete(path);
-    const values = files.get(path) ?? new Map<string, unknown>();
-    files.set(path, values);
-    return {
-      get: async (key: string) => values.get(key),
-      set: async (key: string, value: unknown) => { values.set(key, value); },
-      save: async () => undefined,
-    };
-  }),
-}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const ipc = vi.mocked(invoke);
+beforeEach(() => { ipc.mockReset(); });
 
-describe("storage recovery", () => {
-  beforeEach(() => { files.clear(); corruptPaths.clear(); });
-
-  it("recovers invalid primary data from the latest valid backup", async () => {
-    const backup = createDefaultData();
-    backup.lists[0].name = "已恢复";
-    files.set("desklist.json", new Map([["appData", { broken: true }]]));
-    files.set("desklist.backup.json", new Map([["appData", backup]]));
-    vi.resetModules();
-    const { loadData } = await import("./storageService");
-    const result = await loadData();
-    expect(result.recovered).toBe(true);
-    expect(result.data.lists[0].name).toBe("已恢复");
-    expect(files.get("desklist.json")?.get("appData")).toMatchObject({ activeListId: backup.activeListId });
+describe("SQLite storage", () => {
+  it("uses an existing SQLite result without touching old JSON files", async () => {
+    const result = { data: createDefaultData(), recovered: true };
+    ipc.mockResolvedValueOnce(result);
+    expect(await loadData()).toEqual(result);
+    expect(ipc.mock.calls).toEqual([["db_load"]]);
   });
 
-  it("recreates a physically corrupt primary store after reading the backup", async () => {
-    const backup = createDefaultData();
-    corruptPaths.add("desklist.json");
-    files.set("desklist.backup.json", new Map([["appData", backup]]));
-    vi.resetModules();
-    const { loadData } = await import("./storageService");
-    const result = await loadData();
-    expect(result.recovered).toBe(true);
-    expect(corruptPaths.has("desklist.json")).toBe(false);
-    expect(files.get("desklist.json")?.get("appData")).toMatchObject({ activeListId: backup.activeListId });
-  });
-
-  it("recreates corrupt stores when saving", async () => {
-    corruptPaths.add("desklist.json");
-    corruptPaths.add("desklist.backup.json");
-    vi.resetModules();
-    const { saveData } = await import("./storageService");
+  it("migrates the normalized legacy primary and its previous backup", async () => {
     const data = createDefaultData();
+    const backup = createDefaultData();
+    const old = { ...data, lists: [{ ...data.lists[0], sortOrder: 11 }] };
+    ipc.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ found: true, primary: old, backup })
+      .mockResolvedValueOnce({ data, recovered: false });
+    expect(await loadData()).toEqual({ data, recovered: false });
+    expect(ipc.mock.calls).toEqual([["db_load"], ["read_legacy_stores"], ["db_initialize", { data, backup }]]);
+  });
 
-    await expect(saveData(data)).resolves.toBeUndefined();
+  it("uses the legacy backup when the primary is missing or corrupt", async () => {
+    const backup = createDefaultData();
+    ipc.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ found: true, primary: null, backup })
+      .mockResolvedValueOnce({ data: backup, recovered: false });
+    expect(await loadData()).toEqual({ data: backup, recovered: true });
+    expect(ipc).toHaveBeenCalledWith("db_initialize", { data: backup, backup });
+  });
 
-    expect(corruptPaths.size).toBe(0);
-    expect(files.get("desklist.json")?.get("appData")).toMatchObject({ activeListId: data.activeListId });
+  it("seeds a fresh install, using the committed result if another window initialized first", async () => {
+    const winner = createDefaultData();
+    ipc.mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ found: false, primary: null, backup: null })
+      .mockResolvedValueOnce({ data: winner, recovered: false });
+    expect((await loadData()).data).toEqual(winner);
+    expect(ipc).toHaveBeenCalledWith("db_initialize", {
+      data: expect.objectContaining({ lists: [expect.objectContaining({ name: "今天" })] }), backup: null,
+    });
+  });
+
+  it.each([null, { version: 999, lists: [] }])("does not seed over unreadable legacy data", async (primary) => {
+    ipc.mockResolvedValueOnce(null).mockResolvedValueOnce({ found: true, primary, backup: null });
+    await expect(loadData()).rejects.toThrow();
+    expect(ipc).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not treat an SQLite failure as a new installation", async () => {
+    ipc.mockRejectedValueOnce(new Error("unable to open database"));
+    await expect(loadData()).rejects.toThrow("unable to open database");
+    expect(ipc.mock.calls).toEqual([["db_load"]]);
+  });
+
+  it("saves imports and their pre-import snapshots together, reporting write failures", async () => {
+    const data = createDefaultData();
+    const backup = createDefaultData();
+    ipc.mockRejectedValueOnce(new Error("disk full"));
+    await expect(saveData(data, backup)).rejects.toThrow("disk full");
+    expect(ipc).toHaveBeenCalledWith("db_save", { data, backup });
   });
 });
