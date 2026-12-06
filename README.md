@@ -68,6 +68,12 @@ bun run tauri build
 
 `bun run build` 会先执行 Vue/TypeScript 类型检查，再生成 `dist/`。项目默认构建已验证的 NSIS 安装包；可执行文件位于 `src-tauri/target/release/desklist.exe`，安装包位于 `src-tauri/target/release/bundle/nsis/`。
 
+## GitHub Actions
+
+[Windows CI](.github/workflows/windows.yml) 在推送到 `main` 或提交面向 `main` 的 PR 时运行前端测试、类型检查、生产构建和 Rust/SQLite 测试。
+
+需要 Windows x64 安装包时，可在 GitHub 的 **Actions → Windows CI → Run workflow** 手动运行；推送与应用版本一致的标签（例如 `v0.1.1`）也会触发打包。测试通过后，在该次运行的 **Artifacts** 区域下载 `DeskList-<版本>-windows-x64`，解压即可得到 NSIS 安装程序。工作流不会创建标签或自动发布 GitHub Release。
+
 ## 数据与备份
 
 Windows 下，主数据库位于 `%APPDATA%\com.fiveqm.desklist\desklist.sqlite3`，最近一次保存前的备份为同目录下的 `desklist.backup.sqlite3`。SQLite 随应用内嵌，无需安装数据库服务。添加、删除、完成等操作立即保存；文本编辑与排序约 300ms 防抖保存。
